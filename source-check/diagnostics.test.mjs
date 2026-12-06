@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 
 const source = path.dirname(fileURLToPath(import.meta.url));
 
-async function runFixture(t, responses) {
+async function runFixture(t, responses, configOverrides = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'source-diagnostics-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   for (const name of ['probe.mjs', 'check-worker.mjs', 'diagnostics.mjs']) {
@@ -18,8 +18,11 @@ async function runFixture(t, responses) {
     pageUrl: 'https://source.example.invalid/episode/',
     preferredEmbedHost: 'embed.example.invalid', requestProfile: 'domates',
     sendNavigationReferer: true, timeoutMs: 1000, maxBytes: 1048576, maxRedirects: 5,
+    ...configOverrides,
   }));
   await fs.writeFile(path.join(directory, 'responses.json'), JSON.stringify(responses));
+  await fs.writeFile(path.join(directory, 'fetch-count.txt'), '');
+  await fs.writeFile(path.join(directory, 'request-meta.jsonl'), '');
   const preloader = path.join(directory, 'mock-fetch.mjs');
   await fs.writeFile(preloader, `
 import fs from 'node:fs';
@@ -27,9 +30,12 @@ import path from 'node:path';
 const root = process.env.SOURCE_DIAGNOSTIC_FIXTURE;
 const responses = JSON.parse(fs.readFileSync(path.join(root, 'responses.json'), 'utf8'));
 let index = 0;
-globalThis.fetch = async (input) => {
+globalThis.fetch = async (input, options = {}) => {
   const address = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
   fs.appendFileSync(path.join(root, 'fetch-count.txt'), address.hostname + '\\n');
+  fs.appendFileSync(path.join(root, 'request-meta.jsonl'), JSON.stringify({
+    host: address.hostname, referer: options.headers?.Referer, cookie: options.headers?.Cookie,
+  }) + '\\n');
   const item = responses[index++];
   if (!item) throw new Error('unexpected_fixture_request');
   if (item.error === 'timeout') throw new DOMException('fixture timeout', 'TimeoutError');
@@ -46,9 +52,11 @@ globalThis.fetch = async (input) => {
   assert.equal(child.error, undefined, 'fixture process must finish normally');
   const reportText = await fs.readFile(path.join(directory, 'results/cross-env-report.json'), 'utf8');
   const summary = await fs.readFile(summaryFile, 'utf8');
-  const requests = (await fs.readFile(path.join(directory, 'fetch-count.txt'), 'utf8')).trim().split('\n');
+  const requests = (await fs.readFile(path.join(directory, 'fetch-count.txt'), 'utf8')).trim().split('\n').filter(Boolean);
+  const requestMetadata = (await fs.readFile(path.join(directory, 'request-meta.jsonl'), 'utf8'))
+    .trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
   return { status: child.status, report: JSON.parse(reportText), reportText, summary, requests,
-    output: child.stdout + child.stderr };
+    requestMetadata, output: child.stdout + child.stderr };
 }
 
 function blockedPage(result) {
@@ -149,3 +157,44 @@ test('successful four-stage HLS resolution keeps temporary addresses private', a
     for (const sentinel of sentinels) assert.ok(!surface.includes(sentinel), `public output leaked ${sentinel}`);
   }
 });
+
+test('direct embed entry resolves fresh HLS without requesting the catalog page', async t => {
+  const sentinels = ['EMBEDCOOKIESECRET21', 'APIQUERYSECRET22', 'MEDIAPATHSECRET23', 'MEDIAQUERYSECRET24'];
+  const result = await runFixture(t, [
+    { status: 200, headers: { 'content-type': 'text/html' },
+      body: "<script>$.cookie('file_id', 'EMBEDCOOKIESECRET21', { expires: 10 }); fetch('/dl?op=get_stream&hash=APIQUERYSECRET22')</script>" },
+    { status: 200, headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: 'https://cdn.example.invalid/MEDIAPATHSECRET23/master.m3u8?token=MEDIAQUERYSECRET24' }) },
+    { status: 200, headers: { 'content-type': 'application/vnd.apple.mpegurl' },
+      body: '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000\nvariant.m3u8\n' },
+  ], { entryMode: 'embed', embedUrl: 'https://embed.example.invalid/embed-public-test.html' });
+  assert.equal(result.status, 0);
+  assert.equal(result.report.ok, true);
+  assert.equal(result.report.source.result, 'manifest_accessible');
+  assert.equal(result.report.source.entryMode, 'embed');
+  assert.equal(result.report.source.catalogDiscoverySkipped, true);
+  assert.deepEqual(result.requests, ['embed.example.invalid', 'embed.example.invalid', 'cdn.example.invalid']);
+  assert.deepEqual(result.report.source.stages.map(stage => stage.kind), ['embed', 'stream_api', 'manifest']);
+  assert.equal(result.requestMetadata[0].referer, 'https://source.example.invalid/');
+  assert.equal(result.requestMetadata[1].referer, 'https://source.example.invalid/');
+  assert.match(result.requestMetadata[1].cookie, /file_id=EMBEDCOOKIESECRET21/);
+  assert.equal(result.report.source.stages.at(-1).isHls, true);
+  for (const surface of [result.output, result.summary, result.reportText]) {
+    for (const sentinel of sentinels) assert.ok(!surface.includes(sentinel), `public output leaked ${sentinel}`);
+  }
+});
+
+for (const [name, embedUrl] of [
+  ['wrong embed host', 'https://unlisted.example.invalid/embed-public-test.html'],
+  ['query credentials', 'https://embed.example.invalid/embed-public-test.html?token=QUERYCREDENTIALSECRET25'],
+]) {
+  test(`direct embed configuration rejects ${name} before sending requests`, async t => {
+    const result = await runFixture(t, [], { entryMode: 'embed', embedUrl });
+    assert.equal(result.status, 1);
+    assert.equal(result.report.source.result, 'configuration_error');
+    assert.equal(result.report.ok, false);
+    assert.deepEqual(result.requests, []);
+    assert.deepEqual(result.report.source.stages, []);
+    assert.doesNotMatch(result.output + result.summary + result.reportText, /QUERYCREDENTIALSECRET25/);
+  });
+}

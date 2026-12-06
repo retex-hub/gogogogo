@@ -15,6 +15,19 @@ alinir. Video oynatma veya Worker uzerinden erisim testi degildir.
 
 Yerelde: node check-worker.mjs --source-only
 
+BASLANGIC ADIMI
+entryMode=embed: Domates'in native Dizipal cozumleyicisi gibi onceden
+bilinen public embed adresinden baslar. Bu test bolumunun embedUrl
+degeri daha once bolum sayfasinda ve uygulama kaydinda gorulmustur.
+pageUrl yalniz o kaynagin Referer kokeni icindir; vitrine istek atilmaz.
+Embed'den yeni /dl parametreleri ve cerezler alinir, ardindan m3u8 cozulur.
+Bu mod katalogdan yeni bolum/embed bulmayi test etmez. Embed adresi
+degisirse katalogdan tekrar belirlenmelidir. Gecici m3u8 adresi config'e
+yazilmaz. Yalniz preferredEmbedHost uzerindeki sorgusuz embed kabul edilir.
+
+entryMode=page: Bolum sayfasini alip iframe arayan eski kesif adimidir.
+GitHub'daki onceki hata bu vitrin adiminda Cloudflare challenge olmustur.
+
 AYRINTILI LOG
 Her asama icin HTTP durumu, toplam sure, host, yonlendirme adimlari,
 yanit basliklarinin gelis suresi, MIME turu ve bilinen sunucu ailesi

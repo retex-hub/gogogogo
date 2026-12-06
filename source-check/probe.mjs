@@ -1,5 +1,6 @@
 // HTTPS probe with either browser navigation or the observed Domates HTTP
-// profile. Referer comes from pages fetched in this run; cookies are fresh.
+// profile. Referer comes from a fetched or previously observed source page;
+// cookies/API parameters are obtained fresh from the embed in this run.
 // No borrowed sessions, generated signatures or challenge automation.
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -10,12 +11,15 @@ import { responseMetadata, bodySignals, readErrorSample, stageLogLines } from '.
 const base = path.dirname(fileURLToPath(import.meta.url));
 const config = JSON.parse(await fs.readFile(path.join(base, 'config.json'), 'utf8'));
 const domatesProfile = config.requestProfile === 'domates';
+const entryMode = config.entryMode || 'page';
 const DOMATES_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0';
 const report = { timestamp: new Date().toISOString(),
   environment: process.env.GITHUB_ACTIONS === 'true' ? 'github-actions' : 'local-node', stages: [],
   requestProfile: domatesProfile ? 'domates' : 'browser-navigation',
+  entryMode, catalogDiscoverySkipped: entryMode === 'embed',
   policy: { normalHttpsOnly: true, cookies: 'fresh-page-same-origin-only', cookiePersistence: false,
     navigationReferer: config.sendNavigationReferer === true, arbitraryReferer: false,
+    navigationSource: entryMode === 'embed' ? 'previously-observed-source-page' : 'fetched-source-page',
     apiRefererPolicy: domatesProfile ? 'source-page-origin' : 'embed-navigation',
     challengeAutomation: false, mediaSegmentsDownloaded: false, tokensPublished: false } };
 
@@ -252,18 +256,32 @@ let result = 'unresolved';
 // A failed refresh must not leave an old URL looking like the current result.
 await fs.rm(path.join(base, 'results/stream-url-private.txt'), { force: true });
 try {
-  const page = await inspect('page', config.pageUrl);
-  if (page.stage.outcome !== 'accessible') result = page.stage.outcome;
-  else if (page.stage.isHls) result = 'manifest_accessible';
-  else {
-    const frames = iframeUrls(page.text, page.url);
-    page.stage.iframeCount = frames.length;
-    if (!frames.length) result = 'no_public_iframe';
+  if (!['page', 'embed'].includes(entryMode)) throw new Error('unsupported_entry_mode');
+  if (entryMode === 'embed') {
+    // Match the native resolver's caller-supplied public embed entry point.
+    // Do not treat a temporary playback URL or an arbitrary host as an embed.
+    const address = checkedUrl(config.embedUrl);
+    const sourcePage = checkedUrl(config.pageUrl);
+    if (address.hostname !== config.preferredEmbedHost || address.search || address.hash
+        || !/^\/embed(?:-|\/)[A-Za-z0-9_./-]+$/.test(address.pathname)) throw new Error('invalid_embed_entry');
+    const embed = await inspect('embed', address, config.sendNavigationReferer === true ? sourcePage : null);
+    if (embed.stage.outcome !== 'accessible') result = embed.stage.outcome;
+    else if (embed.stage.isHls) result = 'manifest_accessible';
+    else result = await resolveStream(embed, sourcePage);
+  } else {
+    const page = await inspect('page', config.pageUrl);
+    if (page.stage.outcome !== 'accessible') result = page.stage.outcome;
+    else if (page.stage.isHls) result = 'manifest_accessible';
     else {
-      const embed = await inspect('embed', frames[0], config.sendNavigationReferer === true ? page.url : null);
-      if (embed.stage.outcome !== 'accessible') result = embed.stage.outcome;
-      else if (embed.stage.isHls) result = 'manifest_accessible';
-      else result = await resolveStream(embed, page.url);
+      const frames = iframeUrls(page.text, page.url);
+      page.stage.iframeCount = frames.length;
+      if (!frames.length) result = 'no_public_iframe';
+      else {
+        const embed = await inspect('embed', frames[0], config.sendNavigationReferer === true ? page.url : null);
+        if (embed.stage.outcome !== 'accessible') result = embed.stage.outcome;
+        else if (embed.stage.isHls) result = 'manifest_accessible';
+        else result = await resolveStream(embed, page.url);
+      }
     }
   }
 } catch {
@@ -275,6 +293,7 @@ report.deploymentPerformed = false;
 report.limit = 'This resolver verifies manifest access in its reported environment only; Worker results are in cross-env-report.json. Video playback is not verified.';
 await fs.mkdir(path.join(base, 'results'), { recursive: true });
 await fs.writeFile(path.join(base, 'results/latest.json'), JSON.stringify(report, null, 2) + '\n');
+console.log('Baslangic: ' + entryMode + ' | katalog istegi=' + (entryMode === 'embed' ? 'atlanir (bilinen embed)' : 'yapilir'));
 for (const stage of report.stages) for (const line of stageLogLines(stage)) console.log(line);
 console.log('Sonuc: ' + result);
 console.log('Rapor: ' + path.join(base, 'results/latest.json'));

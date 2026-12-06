@@ -89,6 +89,8 @@ async function run() {
   report.source = {
     ok: source.manifestResolved === true,
     result: code(source.result) || 'unknown', profile: code(source.requestProfile) || 'unknown',
+    entryMode: ['page', 'embed'].includes(source.entryMode) ? source.entryMode : 'page',
+    catalogDiscoverySkipped: source.catalogDiscoverySkipped === true,
     stages: (source.stages || []).slice(0, 8).map(safeStage),
   };
   if (!source.manifestResolved) report.source.failureStage = report.source.stages.at(-1)?.kind || 'unknown';
@@ -132,6 +134,7 @@ catch (error) {
       '- Test modu: ' + report.testMode,
       '- Kaynak ortami: ' + report.sourceEnvironment,
       '- Kaynak cozumu: ' + (report.source?.result || 'calistirilmadi'),
+      '- Baslangic: ' + (report.source?.entryMode || 'calistirilmadi'),
       '- Hata: ' + (report.error || 'yok'),
       '- Kapsam: m3u8 adresini coz ve HLS listesini dogrula'];
     if (!sourceOnly) lines.push(
