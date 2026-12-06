@@ -1,0 +1,43 @@
+name: GitHub kaynak testi - Worker gerektirmez
+run-name: Kaynak testi (${{ github.event_name }})
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/source-check.yml'
+      - 'source-check/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source-only-access-check
+  cancel-in-progress: false
+
+jobs:
+  source-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Test edilmis cozumleyici kodunu al
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Node.js 24
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Yalnizca GitHub'dan kaynagi kontrol et
+        working-directory: source-check
+        run: node check-worker.mjs --source-only
+      - name: Token icermeyen raporu sakla
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: kaynak-test-raporu
+          path: source-check/results/cross-env-report.json
+          if-no-files-found: warn
+          retention-days: 3

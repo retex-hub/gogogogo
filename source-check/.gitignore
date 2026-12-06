@@ -1,0 +1,6 @@
+results/
+node_modules/
+.env
+.env.*
+.dev.vars
+*.log

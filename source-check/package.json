@@ -1,0 +1,11 @@
+{
+  "name": "hls-github-worker-access-check",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "probe": "node probe.mjs",
+    "source-test": "node check-worker.mjs --source-only",
+    "check": "node check-worker.mjs"
+  }
+}
