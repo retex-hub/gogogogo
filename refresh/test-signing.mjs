@@ -21,8 +21,8 @@ function verify(token) {
   return { valid: sig === expected, payload, keys: Object.keys(payload).sort().join(',') };
 }
 
-const testUrl = 'https://p2km.uk-traffic-076.com/hls2/02/00003/test/master.m3u8?t=abc&s=123&e=3600';
-const token = signToken(testUrl, 'https://x.ag2m5.cfd/', 'manifest');
+const testUrl = 'https://cdn.example.invalid/hls2/02/00003/test/master.m3u8?t=abc&s=123&e=3600';
+const token = signToken(testUrl, 'https://embed.example.invalid/', 'manifest');
 const result = verify(token);
 
 console.log('Token length:', token.length);

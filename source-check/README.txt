@@ -1,44 +1,27 @@
-WORKER GEREKTIRMEYEN GITHUB KAYNAK TESTI
+KAYNAK ERISIM TESTI
 
-Bu dizin mevcut yenileme kodundan bagimsizdir.
-GitHub kaynak testi - Worker gerektirmez is akisi bu cozumleyiciyi
-calistirir. WORKER_URL, CHECK_TOKEN veya MEDIA_TOKEN_SECRET gerektirmez.
+Calistirma: node check-worker.mjs --source-only
 
-Main'e bu dizin ya da source-check.yml degisiklikleri push edilince
-baslar. Elle Actions > GitHub kaynak testi - Worker gerektirmez >
-Run workflow ile de calistirilabilir.
+SOURCE_CONFIG ortam secret'i zorunludur. Kaynak kokeni, embed kokeni,
+izinli CDN hostlari ve bolum eslestirmeleri bu JSON yapilandirmasindan
+okunur. config.json sadece genel sinirlari, native profilini ve secili
+bolum kodunu tutar. Gercek alan adlari ve adresler depoya yazilmaz.
 
-Test yeni embed/API yanitindan medya adresini alir ve #EXTM3U listesini
-kontrol eder. Tam adres results altinda gecici kalir; repoya veya
-artefakta yazilmaz. Artefakta yalniz temizlenmis cross-env-report.json
-alinir. Video oynatma veya Worker uzerinden erisim testi degildir.
+Embed sayfasindan yeni literal API parametreleri ve cerezler alinir;
+sonuc #EXTM3U listesi olarak dogrulanir. Gecici adres yalniz ignored
+results/stream-url-private.txt icinde kalir. Video parcasi indirilmez.
 
-Yerelde: node check-worker.mjs --source-only
-
-BASLANGIC ADIMI
-entryMode=embed: Domates'in native Dizipal cozumleyicisi gibi onceden
-bilinen public embed adresinden baslar. Bu test bolumunun embedUrl
-degeri daha once bolum sayfasinda ve uygulama kaydinda gorulmustur.
-pageUrl yalniz o kaynagin Referer kokeni icindir; vitrine istek atilmaz.
-Embed'den yeni /dl parametreleri ve cerezler alinir, ardindan m3u8 cozulur.
-Bu mod katalogdan yeni bolum/embed bulmayi test etmez. Embed adresi
-degisirse katalogdan tekrar belirlenmelidir. Gecici m3u8 adresi config'e
-yazilmaz. Yalniz preferredEmbedHost uzerindeki sorgusuz embed kabul edilir.
-
-entryMode=page: Bolum sayfasini alip iframe arayan eski kesif adimidir.
-GitHub'daki onceki hata bu vitrin adiminda Cloudflare challenge olmustur.
-
-AYRINTILI LOG
-Her asama icin HTTP durumu, toplam sure, host, yonlendirme adimlari,
-yanit basliklarinin gelis suresi, MIME turu ve bilinen sunucu ailesi
-yazilir. Varsa Cloudflare ray/cache/challenge bilgisi ve Retry-After
-saniyesi de gosterilir. Hata yanitlarindan en fazla 8 KiB metin ornegi
-yalniz bilinen engel isaretlerini siniflandirmak icin okunur ve atilir.
-Ham yanit, baslik dokumu, URL yolu/sorgusu veya cerez degeri yayinlanmaz.
+Log, ozet ve cross-env-report.json asama/HTTP/sure/MIME/engel isaretleri
+icerir. Kaynak hostlari yerine source/embed/cdn/edge rolleri yazilir.
+Ham yanitlar, adresler, kaynak yapilandirmasi, cerez veya token degerleri
+yayinlanmaz. Hata yanitindan en fazla8KiB siniflandirma ornegi okunur.
 Isaretler kesin engel nedeni ya da IP engeli kaniti degildir.
 
-GitHub ozeti asama tablosunu ve duran asamayi gosterir. Ayni guvenli
-ayrintilar cross-env-report.json artefaktinda da bulunur.
+Genel ayri Worker kontrolu icin WORKER_URL ve en az32karakter CHECK_TOKEN
+ile node check-worker.mjs calistirilabilir. Bu mod Authorization ile
+korunan genel /check ucunu bekler; oynatma Worker'inin ucu degildir.
 
-Cevrimdisi log/gizlilik ve m3u8 cozumleme testleri: npm test
-Testlerde sentetik yanitlar kullanilir; dis kaynaga istek atilmaz.
+Cevrimdisi test: npm test
+Testler .example.invalid sentetik alan adlari ve taklit yanitlar kullanir;
+gercek sunuculara baglanmaz. Gercek yapilandirma olmadan uretim testi
+istek atmadan configuration_error ile durur.

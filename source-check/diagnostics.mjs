@@ -14,7 +14,8 @@ const networkCodes = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ECONNREFU
   'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
   'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY']);
 const integer = (value, max = 2147483647) => Number.isInteger(value) && value >= 0 && value <= max ? value : undefined;
-const hostName = value => typeof value === 'string' && /^[a-zA-Z0-9.-]{1,253}$/.test(value) ? value.toLowerCase() : undefined;
+const roles = new Set(['source', 'embed', 'cdn', 'edge']);
+const roleFor = (kind, value) => roles.has(value) ? value : kind === 'page' ? 'source' : kind === 'manifest' ? 'cdn' : 'embed';
 const mimeType = value => {
   const mime = String(value || '').split(';', 1)[0].trim().toLowerCase();
   return /^[a-z0-9!#$&^_.+-]{1,80}\/[a-z0-9!#$&^_.+-]{1,80}$/.test(mime) ? mime : undefined;
@@ -89,8 +90,7 @@ export function safeStage(stage = {}) {
   const clean = { kind: kinds.has(stage.kind) ? stage.kind : 'unknown',
     status: Number.isInteger(stage.status) && stage.status >= 100 && stage.status <= 599 ? stage.status : null,
     outcome: outcomes.has(stage.outcome) ? stage.outcome : 'unknown', isHls: stage.isHls === true };
-  const host = hostName(stage.host);
-  if (host) clean.host = host;
+  clean.role = roleFor(clean.kind, stage.role);
   for (const field of ['durationMs', 'headersMs', 'bodyBytes', 'sampledBodyBytes', 'iframeCount', 'variantCount', 'segmentReferences']) {
     if (integer(stage[field]) !== undefined) clean[field] = stage[field];
   }
@@ -106,9 +106,8 @@ export function safeStage(stage = {}) {
   clean.hops = Array.isArray(stage.hops) ? stage.hops.slice(0, 8).map(hop => {
     const safe = { status: Number.isInteger(hop.status) && hop.status >= 100 && hop.status <= 599 ? hop.status : null,
       ...safeMetadata(hop.diagnostics || hop) };
-    const host = hostName(hop.host), redirectHost = hostName(hop.redirectHost);
-    if (host) safe.host = host;
-    if (redirectHost) safe.redirectHost = redirectHost;
+    safe.role = roleFor(clean.kind, hop.role || clean.role);
+    if (roles.has(hop.redirectRole) || hop.redirectHost) safe.redirectRole = roles.has(hop.redirectRole) ? hop.redirectRole : 'edge';
     if (integer(hop.headersMs) !== undefined) safe.headersMs = hop.headersMs;
     return safe;
   }) : [];
@@ -118,9 +117,9 @@ export function safeStage(stage = {}) {
 export function stageLogLines(value) {
   const stage = safeStage(value);
   const lines = [`${stage.kind}: HTTP ${stage.status ?? '-'} | ${stage.outcome} | ${stage.durationMs ?? '-'} ms`];
-  lines.push(`  host=${stage.host || '-'}; requestHeaders=${stage.requestHeaderNames.join(',') || '-'}; cookieNames=${stage.cookieNames.join(',') || '-'}`);
+  lines.push(`  role=${stage.role}; requestHeaders=${stage.requestHeaderNames.join(',') || '-'}; cookieNames=${stage.cookieNames.join(',') || '-'}`);
   for (const [index, hop] of stage.hops.entries()) {
-    lines.push(`  hop ${index + 1}: GET ${hop.host || '-'} -> HTTP ${hop.status ?? '-'}; headers=${hop.headersMs ?? '-'} ms; type=${hop.contentType || '-'}; server=${hop.server || '-'}${hop.redirectHost ? '; redirectHost=' + hop.redirectHost : ''}`);
+    lines.push(`  hop ${index + 1}: GET ${hop.role} -> HTTP ${hop.status ?? '-'}; headers=${hop.headersMs ?? '-'} ms; type=${hop.contentType || '-'}; server=${hop.server || '-'}${hop.redirectRole ? '; redirectRole=' + hop.redirectRole : ''}`);
     const details = ['cfRay', 'cfCacheStatus', 'retryAfterSeconds', 'contentLength']
       .filter(key => hop[key] !== undefined).map(key => key + '=' + hop[key]);
     if (hop.cfMitigatedChallenge) details.push('cfMitigatedChallenge=true');
@@ -138,9 +137,9 @@ export function sourceSummaryLines(source) {
   const stages = (source.stages || []).map(safeStage);
   const failure = kinds.has(source.failureStage) ? source.failureStage : 'yok';
   const lines = ['', '### Kaynak istek ayrintilari', '', '- Duran asama: ' + failure, '',
-    '| Asama | Sunucu | HTTP | Sonuc | Sure (ms) | Engel isaretleri |',
+    '| Asama | Rol | HTTP | Sonuc | Sure (ms) | Engel isaretleri |',
     '| --- | --- | --- | --- | ---: | --- |'];
-  for (const stage of stages) lines.push(`| ${stage.kind} | ${stage.host || '-'} | ${stage.status ?? '-'} | ${stage.outcome} | ${stage.durationMs ?? '-'} | ${stage.signals.join(', ') || 'tespit edilmedi'} |`);
+  for (const stage of stages) lines.push(`| ${stage.kind} | ${stage.role} | ${stage.status ?? '-'} | ${stage.outcome} | ${stage.durationMs ?? '-'} | ${stage.signals.join(', ') || 'tespit edilmedi'} |`);
   lines.push('', '```text');
   for (const stage of stages) lines.push(...stageLogLines(stage));
   lines.push('```', '', 'Engel isaretleri yanitta gorulen belirtilerdir; tek basina IP engeli veya kesin neden kaniti degildir.', '');

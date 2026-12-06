@@ -8,8 +8,9 @@ import { fileURLToPath } from 'url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '..');
 
-const DIZIPAL = process.env.SOURCE_URL || 'https://dizipal3010.com';
-const EMBED_PROVIDER = 'x.ag2m5.cfd';
+const sourceConfig = JSON.parse(process.env.SOURCE_CONFIG || '{}');
+const SOURCE_ORIGIN = sourceConfig.sourceOrigin;
+const EMBED_ORIGIN = sourceConfig.embedOrigin;
 const WORKER_URL = process.env.WORKER_URL;
 const SECRET = process.env.MEDIA_TOKEN_SECRET;
 const TOKEN_SECONDS = 6 * 60 * 60;
@@ -29,14 +30,14 @@ function signToken(url, referer, kind) {
 }
 
 async function resolveHLS(page, slug) {
-  await page.goto(`${DIZIPAL}/bolum/${slug}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page.goto(`${SOURCE_ORIGIN}/bolum/${slug}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
   const embedUrl = await page.evaluate(() => {
     const f = [...document.querySelectorAll('iframe')].find(i => i.src.includes('embed'));
     return f?.src || null;
   });
   if (!embedUrl) throw new Error(`no embed iframe on ${slug}`);
 
-  await page.goto(embedUrl, { waitUntil: 'domcontentloaded', referer: `${DIZIPAL}/`, timeout: 30000 });
+  await page.goto(embedUrl, { waitUntil: 'domcontentloaded', referer: `${SOURCE_ORIGIN}/`, timeout: 30000 });
   await new Promise(r => setTimeout(r, 4000));
 
   const dlUrl = await page.evaluate(() => {
@@ -57,12 +58,12 @@ async function resolveHLS(page, slug) {
 }
 
 async function main() {
-  if (!WORKER_URL || !SECRET) {
-    console.error('Required env: WORKER_URL, MEDIA_TOKEN_SECRET');
+  if (!WORKER_URL || !SECRET || !SOURCE_ORIGIN || !EMBED_ORIGIN) {
+    console.error('Required env: WORKER_URL, MEDIA_TOKEN_SECRET, SOURCE_CONFIG');
     process.exit(1);
   }
 
-  const outDir = join(ROOT, 'streams', 'dizipal');
+  const outDir = join(ROOT, 'streams', 'series');
   mkdirSync(outDir, { recursive: true });
 
   const browser = await puppeteer.launch({
@@ -73,14 +74,14 @@ async function main() {
   const page = await browser.newPage();
   await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36');
 
-  const referer = `https://${EMBED_PROVIDER}/`;
+  const referer = EMBED_ORIGIN + '/';
   const results = [];
 
   for (const ep of EPISODES) {
     try {
       console.log(`[*] ${ep.label} ...`);
       const hlsUrl = await resolveHLS(page, ep.slug);
-      console.log(`    hls: ${hlsUrl.slice(0, 80)}...`);
+      console.log('    manifest resolved');
 
       const token = signToken(hlsUrl, referer, 'manifest');
       const proxyUrl = `${WORKER_URL.replace(/\/$/, '')}/api/proxy?token=${token}`;
@@ -90,14 +91,14 @@ async function main() {
       console.log(`    => ${filename}`);
       results.push({ ...ep, file: filename });
     } catch (e) {
-      console.error(`    FAIL: ${e.message}`);
+      console.error('    FAIL: source_resolution_failed');
     }
   }
 
   await browser.close();
 
   if (results.length) {
-    const index = results.map(r => `#EXTINF:-1,Sifir Bir ${r.label}\nstreams/dizipal/${r.file}`).join('\n');
+    const index = results.map(r => `#EXTINF:-1,Sifir Bir ${r.label}\nstreams/series/${r.file}`).join('\n');
     writeFileSync(join(outDir, 'index.m3u8'), `#EXTM3U\n${index}\n`);
   }
 

@@ -35,6 +35,8 @@ jobs:
         run: node --test diagnostics.test.mjs
       - name: Yalnizca GitHub'dan kaynagi kontrol et
         working-directory: source-check
+        env:
+          SOURCE_CONFIG: ${{ secrets.SOURCE_CONFIG }}
         run: node check-worker.mjs --source-only
       - name: Token icermeyen raporu sakla
         if: always()

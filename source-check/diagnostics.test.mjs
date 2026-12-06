@@ -8,15 +8,15 @@ import { spawnSync } from 'node:child_process';
 
 const source = path.dirname(fileURLToPath(import.meta.url));
 
-async function runFixture(t, responses, configOverrides = {}) {
+async function runFixture(t, responses, configOverrides = {}, environmentOverrides = {}, sourceOnly = true) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'source-diagnostics-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  for (const name of ['probe.mjs', 'check-worker.mjs', 'diagnostics.mjs']) {
+  for (const name of ['probe.mjs', 'check-worker.mjs', 'diagnostics.mjs', 'provider-config.mjs']) {
     await fs.copyFile(path.join(source, name), path.join(directory, name));
   }
   await fs.writeFile(path.join(directory, 'config.json'), JSON.stringify({
     pageUrl: 'https://source.example.invalid/episode/',
-    preferredEmbedHost: 'embed.example.invalid', requestProfile: 'domates',
+    preferredEmbedHost: 'embed.example.invalid', requestProfile: 'native',
     sendNavigationReferer: true, timeoutMs: 1000, maxBytes: 1048576, maxRedirects: 5,
     ...configOverrides,
   }));
@@ -35,19 +35,20 @@ globalThis.fetch = async (input, options = {}) => {
   fs.appendFileSync(path.join(root, 'fetch-count.txt'), address.hostname + '\\n');
   fs.appendFileSync(path.join(root, 'request-meta.jsonl'), JSON.stringify({
     host: address.hostname, referer: options.headers?.Referer, cookie: options.headers?.Cookie,
+    authorization: options.headers?.Authorization, body: options.body,
   }) + '\\n');
-  const item = responses[index++];
+  const item = address.hostname === 'edge.example.invalid' ? responses.at(-1) : responses[index++];
   if (!item) throw new Error('unexpected_fixture_request');
   if (item.error === 'timeout') throw new DOMException('fixture timeout', 'TimeoutError');
   return new Response(item.body || '', { status: item.status, headers: item.headers });
 };
 `);
   const summaryFile = path.join(directory, 'summary.md');
-  const child = spawnSync(process.execPath, [path.join(directory, 'check-worker.mjs'), '--source-only'], {
+  const child = spawnSync(process.execPath, [path.join(directory, 'check-worker.mjs'), ...(sourceOnly ? ['--source-only'] : [])], {
     cwd: directory, encoding: 'utf8', timeout: 15000, maxBuffer: 1048576,
     env: { ...process.env, NODE_OPTIONS: '--import=' + pathToFileURL(preloader).href,
       SOURCE_DIAGNOSTIC_FIXTURE: directory, GITHUB_ACTIONS: 'true',
-      GITHUB_STEP_SUMMARY: summaryFile, WORKER_URL: '', CHECK_TOKEN: '' },
+      GITHUB_STEP_SUMMARY: summaryFile, WORKER_URL: '', CHECK_TOKEN: '', SOURCE_CONFIG: '', ...environmentOverrides },
   });
   assert.equal(child.error, undefined, 'fixture process must finish normally');
   const reportText = await fs.readFile(path.join(directory, 'results/cross-env-report.json'), 'utf8');
@@ -55,7 +56,8 @@ globalThis.fetch = async (input, options = {}) => {
   const requests = (await fs.readFile(path.join(directory, 'fetch-count.txt'), 'utf8')).trim().split('\n').filter(Boolean);
   const requestMetadata = (await fs.readFile(path.join(directory, 'request-meta.jsonl'), 'utf8'))
     .trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
-  return { status: child.status, report: JSON.parse(reportText), reportText, summary, requests,
+  const latestText = await fs.readFile(path.join(directory, 'results/latest.json'), 'utf8');
+  return { status: child.status, report: JSON.parse(reportText), reportText, latestText, summary, requests,
     requestMetadata, output: child.stdout + child.stderr };
 }
 
@@ -198,3 +200,59 @@ for (const [name, embedUrl] of [
     assert.doesNotMatch(result.output + result.summary + result.reportText, /QUERYCREDENTIALSECRET25/);
   });
 }
+
+test('runtime source configuration resolves three stages without publishing origins or secret values', async t => {
+  const secret = JSON.stringify({ sourceOrigin: 'https://source-private.example.invalid',
+    embedOrigin: 'https://embed-private.example.invalid', cdnHosts: ['cdn-private.example.invalid'],
+    episodes: { s01e01: { embedPath: '/embed-PRIVATE_EPISODE.html', contentDirectory: '/hls2/02/00003/PRIVATE_EPISODE_n/' } } });
+  const result = await runFixture(t, [
+    { status: 200, headers: { 'content-type': 'text/html' },
+      body: "$.cookie('file_id', 'PRIVATE_COOKIE', { expires: 10 }); fetch('/dl?op=get_stream&hash=PRIVATE_API')" },
+    { status: 200, headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: 'https://cdn-private.example.invalid/hls2/02/00003/PRIVATE_EPISODE_n/master.m3u8?t=PRIVATE_TOKEN' }) },
+    { status: 200, headers: { 'content-type': 'application/vnd.apple.mpegurl' }, body: '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000\nvariant.m3u8\n' },
+  ], { entryMode: 'embed', episode: 's01e01', pageUrl: undefined, embedUrl: undefined, preferredEmbedHost: undefined },
+  { SOURCE_CONFIG: secret });
+  assert.equal(result.status, 0);
+  assert.equal(result.report.ok, true);
+  assert.deepEqual(result.requests, ['embed-private.example.invalid', 'embed-private.example.invalid', 'cdn-private.example.invalid']);
+  assert.deepEqual(result.report.source.stages.map(stage => stage.role), ['embed', 'embed', 'cdn']);
+  assert.equal(result.requestMetadata[0].referer, 'https://source-private.example.invalid/');
+  assert.equal(result.requestMetadata[1].referer, 'https://source-private.example.invalid/');
+  for (const surface of [result.output, result.summary, result.reportText, result.latestText]) {
+    assert.doesNotMatch(surface, /PRIVATE_|source-private|embed-private|cdn-private|"host"|SOURCE_CONFIG/);
+  }
+});
+
+test('generic configuration without its runtime secret fails before any request', async t => {
+  const result = await runFixture(t, [], { entryMode: 'embed', episode: 's01e01', pageUrl: undefined,
+    embedUrl: undefined, preferredEmbedHost: undefined });
+  assert.equal(result.status, 1);
+  assert.equal(result.report.source.result, 'configuration_error');
+  assert.deepEqual(result.requests, []);
+  assert.deepEqual(result.report.source.stages, []);
+});
+
+test('generic authenticated Worker mode keeps the exact fresh URL private while publishing only roles', async t => {
+  const address = 'https://cdn.example.invalid/PRIVATE_MEDIA/master.m3u8?t=PRIVATE_TOKEN';
+  const token = 'PRIVATE_AUTH_TOKEN_' + 'x'.repeat(40);
+  const result = await runFixture(t, [
+    { status: 200, headers: { 'content-type': 'text/html' }, body: "fetch('/dl?op=get_stream&hash=PRIVATE_HASH')" },
+    { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: address }) },
+    { status: 200, headers: { 'content-type': 'application/vnd.apple.mpegurl' }, body: '#EXTM3U\n#EXTINF:8,\nseg.ts\n' },
+    { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ok: true,
+      executionEnvironment: 'cloudflare-worker', validationScope: 'manifest-and-segment-headers',
+      checks: [{ kind: 'master', status: 200, host: 'PRIVATE_CDN_HOST.example.invalid', isHls: true }] }) },
+  ], { entryMode: 'embed', embedUrl: 'https://embed.example.invalid/embed-public-test.html' },
+  { WORKER_URL: 'https://edge.example.invalid', CHECK_TOKEN: token }, false);
+  assert.equal(result.status, 0);
+  assert.equal(result.report.testMode, 'source-and-worker');
+  assert.equal(result.report.workerHttpStatus, 200);
+  assert.equal(result.requests.length, 4);
+  assert.equal(result.requestMetadata.at(-1).authorization, 'Bearer ' + token);
+  assert.equal(JSON.parse(result.requestMetadata.at(-1).body).url, address);
+  assert.equal(result.report.worker.checks[0].role, 'cdn');
+  for (const surface of [result.output, result.summary, result.reportText, result.latestText]) {
+    assert.doesNotMatch(surface, /PRIVATE_|example\.invalid|"host"/);
+  }
+});

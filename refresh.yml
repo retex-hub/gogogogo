@@ -1,4 +1,4 @@
-name: Dizipal HLS Refresh
+name: HLS Refresh
 
 on:
   schedule:
@@ -26,13 +26,13 @@ jobs:
         env:
           WORKER_URL: ${{ secrets.WORKER_URL }}
           MEDIA_TOKEN_SECRET: ${{ secrets.MEDIA_TOKEN_SECRET }}
-          SOURCE_URL: ${{ vars.SOURCE_URL || 'https://dizipal3010.com' }}
-        run: node dizipal-refresh.mjs
+          SOURCE_CONFIG: ${{ secrets.SOURCE_CONFIG }}
+        run: node refresh.mjs
 
       - name: Commit updated streams
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add streams/
-          git diff --cached --quiet || git commit -m "chore: refresh dizipal HLS tokens [skip ci]"
+          git diff --cached --quiet || git commit -m "chore: refresh HLS tokens [skip ci]"
           git push

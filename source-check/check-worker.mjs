@@ -42,11 +42,11 @@ function safeResult(value) {
   result.checks = Array.isArray(value.checks) ? value.checks.slice(0, 8).map(item => {
     const clean = {};
     if (!item || typeof item !== 'object') return clean;
-    if (typeof item.kind === 'string' && /^[a-z_-]{1,30}$/.test(item.kind)) clean.kind = item.kind;
+    clean.kind = ['master', 'variant', 'segment_headers'].includes(item.kind) ? item.kind : 'unknown';
     if (Number.isInteger(item.status) && item.status >= 100 && item.status <= 599) clean.status = item.status;
     if (Number.isInteger(item.bytes) && item.bytes >= 0 && item.bytes <= 1048576) clean.bytes = item.bytes;
     for (const key of ['isHls', 'bodyRead']) if (typeof item[key] === 'boolean') clean[key] = item[key];
-    if (typeof item.host === 'string' && /^[a-zA-Z0-9.-]{1,253}$/.test(item.host)) clean.host = item.host;
+    clean.role = 'cdn';
     return clean;
   }) : [];
   return result;
@@ -105,15 +105,21 @@ async function run() {
   let url;
   try { url = new URL(address); } catch { throw new CheckError('resolver_url_invalid'); }
   if (url.protocol !== 'https:' || url.username || url.password) throw new CheckError('resolver_url_invalid');
-  report.mediaHost = url.hostname;
+  report.mediaRole = 'cdn';
   console.log('2/2: Ayni adres Worker tarafindan kontrol ediliyor...');
+  const headers = { 'Content-Type': 'application/json' };
+  headers.Authorization = 'Bearer ' + secret;
   const response = await fetch(target, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(90000),
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + secret },
+    headers,
     body: JSON.stringify({ url: address }),
   });
   report.workerHttpStatus = response.status;
   report.worker = safeResult(await limitedJson(response));
+  console.log(`Worker: HTTP ${response.status} | ${report.worker.ok ? 'accessible' : report.worker.error || 'check_failed'} | ${report.worker.executionEnvironment || 'unknown'}`);
+  for (const check of report.worker.checks) {
+    console.log(`  ${check.kind || 'unknown'}: HTTP ${check.status ?? '-'} | role=${check.role}${check.isHls !== undefined ? ' | HLS=' + check.isHls : ''}${check.bodyRead !== undefined ? ' | bodyRead=' + check.bodyRead : ''}`);
+  }
   if (!response.ok || report.worker.ok !== true) throw new CheckError('worker_access_check_failed');
   report.ok = true;
 }
@@ -143,6 +149,15 @@ catch (error) {
       '- Worker sonucu: ' + (report.worker?.ok === true ? 'basarili' : report.worker?.error || 'dogrulanmadi'));
     lines.push('', 'Tam medya adresi ve cerez/token degerleri bu ozete veya artefakta yazilmaz.', '');
     lines.push(...sourceSummaryLines(report.source));
+    if (report.worker) {
+      lines.push('### Worker istek ayrintilari', '',
+        '- Calisma ortami: ' + (report.worker.executionEnvironment || 'bilinmiyor'),
+        '- Kontrol kapsami: ' + (report.worker.validationScope || 'bilinmiyor'), '',
+        '| Adim | Rol | HTTP | HLS | Govde okundu |',
+        '| --- | --- | --- | --- | --- |');
+      for (const check of report.worker.checks) lines.push(`| ${check.kind || '-'} | ${check.role} | ${check.status ?? '-'} | ${check.isHls ?? '-'} | ${check.bodyRead ?? '-'} |`);
+      lines.push('');
+    }
     await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, lines.join('\n'));
   }
 }

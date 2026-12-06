@@ -1,4 +1,4 @@
-// HTTPS probe with either browser navigation or the observed Domates HTTP
+// HTTPS probe with either browser navigation or the observed native HTTP
 // profile. Referer comes from a fetched or previously observed source page;
 // cookies/API parameters are obtained fresh from the embed in this run.
 // No borrowed sessions, generated signatures or challenge automation.
@@ -6,21 +6,38 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isIP } from 'node:net';
-import { responseMetadata, bodySignals, readErrorSample, stageLogLines } from './diagnostics.mjs';
+import { responseMetadata, bodySignals, readErrorSample, stageLogLines, safeStage } from './diagnostics.mjs';
+import { parseProviderConfig } from './provider-config.mjs';
 
 const base = path.dirname(fileURLToPath(import.meta.url));
 const config = JSON.parse(await fs.readFile(path.join(base, 'config.json'), 'utf8'));
-const domatesProfile = config.requestProfile === 'domates';
+let configured = true;
+try {
+  if (process.env.SOURCE_CONFIG) {
+    const provider = parseProviderConfig(process.env.SOURCE_CONFIG);
+    const episode = config.episode || 's01e01';
+    if (!Object.hasOwn(provider.episodes, episode)) throw new Error('episode_not_available');
+    Object.assign(config, { embedUrl: provider.episodes[episode].embedUrl,
+      pageUrl: provider.sourceOrigin + '/', preferredEmbedHost: new URL(provider.embedOrigin).hostname });
+  } else {
+    // Direct configuration is limited to offline .invalid fixtures; deployments
+    // obtain all real origins and episode mappings from runtime configuration.
+    const values = [config.pageUrl, config.embedUrl].filter(value => value !== undefined);
+    if (!values.length || values.some(value => !new URL(value).hostname.endsWith('.example.invalid'))
+        || (config.preferredEmbedHost && !config.preferredEmbedHost.endsWith('.example.invalid'))) throw new Error('source_config_required');
+  }
+} catch { configured = false; }
+const nativeProfile = config.requestProfile === 'native';
 const entryMode = config.entryMode || 'page';
-const DOMATES_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0';
+const NATIVE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0';
 const report = { timestamp: new Date().toISOString(),
   environment: process.env.GITHUB_ACTIONS === 'true' ? 'github-actions' : 'local-node', stages: [],
-  requestProfile: domatesProfile ? 'domates' : 'browser-navigation',
+  requestProfile: nativeProfile ? 'native' : 'browser-navigation',
   entryMode, catalogDiscoverySkipped: entryMode === 'embed',
   policy: { normalHttpsOnly: true, cookies: 'fresh-page-same-origin-only', cookiePersistence: false,
     navigationReferer: config.sendNavigationReferer === true, arbitraryReferer: false,
     navigationSource: entryMode === 'embed' ? 'previously-observed-source-page' : 'fetched-source-page',
-    apiRefererPolicy: domatesProfile ? 'source-page-origin' : 'embed-navigation',
+    apiRefererPolicy: nativeProfile ? 'source-page-origin' : 'embed-navigation',
     challengeAutomation: false, mediaSegmentsDownloaded: false, tokensPublished: false } };
 
 function checkedUrl(value, context) {
@@ -67,9 +84,10 @@ async function inspect(kind, value, navigationSource = null, pageCookies = []) {
   const started = performance.now();
   let url = checkedUrl(value);
   const requestOrigin = url.origin;
-  const stage = { kind, host: url.hostname, requestedUrl: publicUrl(url), redirects: [], hops: [], signals: [] };
+  const role = kind === 'page' ? 'source' : kind === 'manifest' ? 'cdn' : 'embed';
+  const stage = { kind, role, host: url.hostname, requestedUrl: publicUrl(url), redirects: [], hops: [], signals: [] };
   const headers = {};
-  if (domatesProfile) headers['User-Agent'] = DOMATES_UA;
+  if (nativeProfile) headers['User-Agent'] = NATIVE_UA;
   if (navigationSource) {
     const origin = checkedUrl(navigationSource).origin;
     stage.refererOrigin = origin;
@@ -81,7 +99,7 @@ async function inspect(kind, value, navigationSource = null, pageCookies = []) {
     for (let count = 0; count <= config.maxRedirects; count++) {
       if (navigationSource) headers.Referer = navigationReferer(navigationSource, url);
       delete headers['Sec-Fetch-Site'];
-      if (domatesProfile && kind === 'stream_api' && url.origin === requestOrigin) {
+      if (nativeProfile && kind === 'stream_api' && url.origin === requestOrigin) {
         headers['Sec-Fetch-Site'] = 'same-origin';
       }
       delete headers.Cookie;
@@ -98,7 +116,7 @@ async function inspect(kind, value, navigationSource = null, pageCookies = []) {
       }
       stage.requestHeaderNames = Object.keys(headers);
       const hopStarted = performance.now();
-      const hop = { host: url.hostname };
+      const hop = { host: url.hostname, role: url.origin === requestOrigin ? role : 'edge' };
       stage.hops.push(hop);
       const response = await fetch(url, { redirect: 'manual', signal, headers });
       hop.headersMs = Math.round(performance.now() - hopStarted);
@@ -117,6 +135,7 @@ async function inspect(kind, value, navigationSource = null, pageCookies = []) {
         if (!location) throw new Error('redirect_without_location');
         url = checkedUrl(location, url);
         hop.redirectHost = url.hostname;
+        hop.redirectRole = url.origin === requestOrigin ? role : 'edge';
         stage.redirects.push({ status: response.status, to: publicUrl(url) });
         if (count === config.maxRedirects) throw new Error('redirect_limit');
         continue;
@@ -209,10 +228,10 @@ function literalNavigationCookies(text, pageUrl) {
 async function resolveStream(embed, sourcePage) {
   const apiUrl = streamApi(embed.text, embed.url);
   if (!apiUrl) return 'embed_accessible_manifest_not_resolved';
-  report.mediaRequest = { method: 'GET', origin: apiUrl.origin, path: apiUrl.pathname,
+  report.mediaRequest = { method: 'GET', role: 'embed', path: apiUrl.pathname,
     operation: 'get_stream', queryKeys: [...apiUrl.searchParams.keys()], responseField: 'url', playerField: 'Playerjs.file' };
   const cookies = literalNavigationCookies(embed.text, embed.url);
-  const apiSource = domatesProfile ? sourcePage : embed.url;
+  const apiSource = nativeProfile ? sourcePage : embed.url;
   const api = await inspect('stream_api', apiUrl, apiSource, cookies);
   if (api.stage.outcome !== 'accessible') return api.stage.outcome;
   let data;
@@ -256,6 +275,7 @@ let result = 'unresolved';
 // A failed refresh must not leave an old URL looking like the current result.
 await fs.rm(path.join(base, 'results/stream-url-private.txt'), { force: true });
 try {
+  if (!configured) throw new Error('source_config_invalid');
   if (!['page', 'embed'].includes(entryMode)) throw new Error('unsupported_entry_mode');
   if (entryMode === 'embed') {
     // Match the native resolver's caller-supplied public embed entry point.
@@ -292,7 +312,7 @@ report.manifestResolved = result === 'manifest_accessible';
 report.deploymentPerformed = false;
 report.limit = 'This resolver verifies manifest access in its reported environment only; Worker results are in cross-env-report.json. Video playback is not verified.';
 await fs.mkdir(path.join(base, 'results'), { recursive: true });
-await fs.writeFile(path.join(base, 'results/latest.json'), JSON.stringify(report, null, 2) + '\n');
+await fs.writeFile(path.join(base, 'results/latest.json'), JSON.stringify({ ...report, stages: report.stages.map(safeStage) }, null, 2) + '\n');
 console.log('Baslangic: ' + entryMode + ' | katalog istegi=' + (entryMode === 'embed' ? 'atlanir (bilinen embed)' : 'yapilir'));
 for (const stage of report.stages) for (const line of stageLogLines(stage)) console.log(line);
 console.log('Sonuc: ' + result);

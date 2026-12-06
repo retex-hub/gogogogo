@@ -1,9 +1,7 @@
 {
   "entryMode": "embed",
-  "embedUrl": "https://x.ag2m5.cfd/embed-2n55chq71dac.html",
-  "pageUrl": "https://dizipal3010.com/bolum/sifir-bir-1-sezon-1-bolum-izle/",
-  "preferredEmbedHost": "x.ag2m5.cfd",
-  "requestProfile": "domates",
+  "episode": "s01e01",
+  "requestProfile": "native",
   "sendNavigationReferer": true,
   "timeoutMs": 15000,
   "maxBytes": 1048576,

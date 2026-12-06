@@ -1,0 +1,50 @@
+main[data-vod] .live-badge { display: none !important; }
+main[data-vod] .live-controls {
+  grid-template-columns: auto 1fr auto;
+  grid-template-rows: auto auto;
+  gap: 2px 8px;
+  padding-top: 34px;
+}
+main[data-vod] .live-control-group:not(.live-display-controls) { grid-column: 1; grid-row: 2; }
+main[data-vod] .live-display-controls { grid-column: 3; grid-row: 2; }
+.vod-timeline {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+  pointer-events: auto;
+}
+.vod-time { color: #fff; font: 500 11px/1.2 system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vod-seek {
+  display: block;
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 28px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  touch-action: none;
+}
+.vod-seek::-webkit-slider-runnable-track { height: 4px; border-radius: 8px; background: linear-gradient(90deg, #d00000 var(--progress, 0%), #ffffff5c var(--progress, 0%)); }
+.vod-seek::-moz-range-track { height: 4px; border-radius: 8px; background: #ffffff5c; }
+.vod-seek::-moz-range-progress { height: 4px; border-radius: 8px; background: #d00000; }
+.vod-seek::-webkit-slider-thumb { appearance: none; -webkit-appearance: none; width: 13px; height: 13px; margin-top: -4.5px; border-radius: 50%; border: 0; background: #fff; box-shadow: 0 0 0 3px #d000003d; }
+.vod-seek::-moz-range-thumb { width: 13px; height: 13px; border-radius: 50%; border: 0; background: #fff; }
+.vod-seek:disabled { cursor: default; opacity: .5; }
+.vod-seek:focus-visible { outline: 2px solid #eb0000; outline-offset: 2px; border-radius: 4px; }
+.vod-seek-buttons { display: contents; }
+.vod-skip svg { width: 25px; height: 25px; overflow: visible; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.vod-skip text { fill: currentColor; stroke: none; font: 600 8px system-ui, sans-serif; }
+main[data-vod].live-controls-idle .vod-timeline { pointer-events: none; }
+@media (max-width: 600px) {
+  .vod-timeline { gap: 7px; }
+  .vod-time { font-size: 10px; }
+  main[data-vod] .live-controls { padding-top: 25px; gap: 0 4px; }
+  main[data-vod] .live-control-group { gap: 0; }
+}
