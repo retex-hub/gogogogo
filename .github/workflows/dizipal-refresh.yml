@@ -1,1 +1,38 @@
+name: Dizipal HLS Refresh
 
+on:
+  schedule:
+    - cron: '*/45 * * * *'
+  workflow_dispatch:
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        working-directory: refresh
+        run: npm ci
+
+      - name: Resolve HLS and sign tokens
+        working-directory: refresh
+        env:
+          WORKER_URL: ${{ secrets.WORKER_URL }}
+          MEDIA_TOKEN_SECRET: ${{ secrets.MEDIA_TOKEN_SECRET }}
+          SOURCE_URL: ${{ vars.SOURCE_URL || 'https://dizipal3010.com' }}
+        run: node dizipal-refresh.mjs
+
+      - name: Commit updated streams
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add streams/
+          git diff --cached --quiet || git commit -m "chore: refresh dizipal HLS tokens [skip ci]"
+          git push
