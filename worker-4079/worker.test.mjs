@@ -10,7 +10,7 @@ const CONFIG = JSON.stringify({
   ])),
 });
 const root = 'https://worker.example';
-const playlist = code => root + '/sifir-bir.m3u8?bolum=' + code;
+const playlist = code => root + '/4079.m3u8?bolum=' + code;
 const mediaUrl = number => 'https://cdn.example.invalid/hls2/02/00003/episode' + number + '_n/index-v1-a1.m3u8?token=PRIVATE_MEDIA';
 const encoded = value => Buffer.from(value).toString('base64url');
 const mediaRequest = (value, suffix = '', method = 'GET') => new Request(root + '/media?bolum=s01e01&u=' + encoded(value) + suffix, { method });
@@ -18,7 +18,7 @@ const mediaRequest = (value, suffix = '', method = 'GET') => new Request(root + 
 function environment(decision = { success: true }) {
   const calls = [];
   return { calls, env: { SOURCE_CONFIG: CONFIG,
-    SIFIR_BIR_TEST_LIMIT: { async limit(value) { calls.push(value); return decision; } } } };
+    PLAYBACK_LIMIT: { async limit(value) { calls.push(value); return decision; } } } };
 }
 
 async function mocked(fetcher, run) {
@@ -64,7 +64,7 @@ test('public playback router', async t => {
   await t.test('retired diagnostic routes are empty404 without limiter or network', async () => {
     const configured = environment(); let calls = 0;
     await mocked(async () => { calls++; throw new Error('unexpected network'); }, async () => {
-      for (const path of ['/health', '/check', '/test/sifir-bir', '/unknown', '/sifir-bir.m3u8/']) {
+      for (const path of ['/health', '/check', '/test/4079', '/unknown', '/4079.m3u8/']) {
         for (const method of ['GET', 'POST', 'OPTIONS']) {
           const response = await worker.fetch(new Request(root + path, { method }), configured.env);
           assert.equal(response.status, 404, path + ' ' + method);
@@ -78,10 +78,10 @@ test('public playback router', async t => {
   await t.test('missing, duplicate, unknown or extra selectors and invalid methods are404', async () => {
     const configured = environment(); let calls = 0;
     await mocked(async () => { calls++; throw new Error('unexpected network'); }, async () => {
-      const paths = ['/sifir-bir.m3u8', '/sifir-bir.m3u8?bolum=',
-        '/sifir-bir.m3u8?bolum=s01e01&bolum=s01e02', '/sifir-bir.m3u8?bolum=s01e01&debug=1',
-        '/sifir-bir.m3u8?bolum=s01e04', '/sifir-bir.m3u8?bolum=s99e99',
-        '/sifir-bir.m3u8?bolum=__proto__', '/sifir-bir.m3u8?bolum=S01E01',
+      const paths = ['/4079.m3u8', '/4079.m3u8?bolum=',
+        '/4079.m3u8?bolum=s01e01&bolum=s01e02', '/4079.m3u8?bolum=s01e01&debug=1',
+        '/4079.m3u8?bolum=s01e04', '/4079.m3u8?bolum=s99e99',
+        '/4079.m3u8?bolum=__proto__', '/4079.m3u8?bolum=S01E01',
         '/media?bolum=s01e01', '/media?u=YQ', '/media?bolum=s01e01&u=',
         '/media?bolum=s01e01&u=YQ&u=Yg', '/media?bolum=s01e01&u=YQ&debug=1'];
       for (const path of paths) {
@@ -115,7 +115,7 @@ test('public playback router', async t => {
       const missing = await worker.fetch(new Request(playlist('s01e01')), { SOURCE_CONFIG: CONFIG });
       assert.equal(missing.status, 503); assert.equal(await missing.text(), '');
       const broken = await worker.fetch(new Request(playlist('s01e01')), { SOURCE_CONFIG: CONFIG,
-        SIFIR_BIR_TEST_LIMIT: { async limit() { throw new Error('PRIVATE_ERROR'); } } });
+        PLAYBACK_LIMIT: { async limit() { throw new Error('PRIVATE_ERROR'); } } });
       assert.equal(broken.status, 503);
       const denied = await worker.fetch(new Request(playlist('s01e01')), environment({ success: false }).env);
       assert.equal(denied.status, 429); assert.equal(denied.headers.get('Retry-After'), '60');

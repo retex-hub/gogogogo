@@ -3,9 +3,7 @@
   const stage = document.getElementById('hlsPlayer');
   const template = document.getElementById('vod-controls-template');
   if (!stage || !template) return;
-  let activeVideo;
-  const lifecycle = new AbortController();
-  const options = { signal: lifecycle.signal };
+  let activeBar, activeVideo, lifecycle;
 
   function formatTime(value) {
     const seconds = Math.max(0, Math.floor(Number.isFinite(value) ? value : 0));
@@ -17,26 +15,33 @@
   function attach() {
     const video = stage.querySelector('video');
     const bar = stage.querySelector('.live-controls');
-    if (!video || !bar || video === activeVideo) return;
+    if (!bar || (bar === activeBar && video === activeVideo)) return;
+    lifecycle?.abort();
+    lifecycle = new AbortController();
+    const options = { signal: lifecycle.signal };
+    activeBar = bar;
     activeVideo = video;
-    stage.setAttribute('data-vod', 'true');
     bar.setAttribute('aria-label', 'Bölüm kontrolleri');
-    const nodes = template.content.cloneNode(true);
-    const timeline = nodes.querySelector('.vod-timeline');
-    const seekButtons = nodes.querySelector('.vod-seek-buttons');
+    if (!bar.querySelector('.vod-timeline')) {
+      const nodes = template.content.cloneNode(true);
+      bar.prepend(nodes.querySelector('.vod-timeline'));
+      const seekButtons = nodes.querySelector('.vod-seek-buttons');
+      const group = bar.querySelector('.live-control-group:not(.live-display-controls)');
+      const volume = group?.querySelector('.live-volume-controls');
+      if (group) {
+        for (const button of [...seekButtons.children]) group.insertBefore(button, volume || null);
+      } else bar.append(seekButtons);
+    }
+    const timeline = bar.querySelector('.vod-timeline');
     const range = timeline.querySelector('input');
     const current = timeline.querySelector('[data-vod-current]');
     const duration = timeline.querySelector('[data-vod-duration]');
-    const skips = [...seekButtons.querySelectorAll('[data-vod-skip]')];
-    bar.prepend(timeline);
-    const group = bar.querySelector('.live-control-group:not(.live-display-controls)');
-    const volume = group?.querySelector('.live-volume-controls');
-    if (group) for (const button of skips) group.insertBefore(button, volume || null);
-    else bar.append(seekButtons);
-    const badge = bar.querySelector('.live-badge');
-    if (badge) { badge.hidden = true; badge.setAttribute('aria-hidden', 'true'); }
+    const skips = [...bar.querySelectorAll('[data-vod-skip]')];
+    bar.querySelector('.live-badge')?.remove();
     const start = stage.querySelector('.live-start');
     if (start) { start.setAttribute('aria-label', 'Bölümü başlat'); start.title = 'Bölümü başlat'; }
+
+    if (!video) return;
 
     const playable = () => Number.isFinite(video.duration) && video.duration > 0;
     function update() {
@@ -77,5 +82,5 @@
   const observer = new MutationObserver(attach);
   observer.observe(stage, { childList: true, subtree: true });
   attach();
-  window.addEventListener('pagehide', () => { observer.disconnect(); lifecycle.abort(); }, { once: true });
+  window.addEventListener('pagehide', () => { observer.disconnect(); lifecycle?.abort(); }, { once: true });
 })();

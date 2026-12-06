@@ -31,7 +31,8 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === '/watch.m3u8') return serveResolvedPlaylist(request, env);
     const media = url.pathname === '/media';
-    if ((!media && url.pathname !== '/sifir-bir.m3u8') || !['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return empty(404);
+    const playlistPath = env?.PLAYLIST_PATH || '/4079.m3u8';
+    if ((!media && url.pathname !== playlistPath) || !['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return empty(404);
     const code = selector(url, media);
     if (!code) return empty(404);
     let episodes;
@@ -43,9 +44,9 @@ export default {
       catch { return empty(502); }
     }
     if (request.method === 'OPTIONS') return empty(204);
-    if (typeof env?.SIFIR_BIR_TEST_LIMIT?.limit !== 'function') return empty(503);
+    if (typeof env?.PLAYBACK_LIMIT?.limit !== 'function') return empty(503);
     let decision;
-    try { decision = await env.SIFIR_BIR_TEST_LIMIT.limit({ key: 'playback-' + code }); }
+    try { decision = await env.PLAYBACK_LIMIT.limit({ key: 'playback-' + code }); }
     catch { return empty(503); }
     if (typeof decision?.success !== 'boolean') return empty(503);
     if (!decision.success) return empty(429, { 'Retry-After': '60' });

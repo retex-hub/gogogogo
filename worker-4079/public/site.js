@@ -7,6 +7,7 @@
   const unavailable = document.getElementById('unavailable-message');
   const season = document.getElementById('season-select');
   const links = [...document.querySelectorAll('[data-episode-link]')];
+  const { pageTitle, brandTitle } = document.body.dataset;
   let episode = document.body.dataset.episode;
   let frame, timeout;
   const states = { loading: 'Bölüm hazırlanıyor…', ready: 'Bölüm hazır', playing: 'Oynatılıyor', error: 'Bölüm bağlantısı kurulamadı' };
@@ -16,6 +17,7 @@
     status.textContent = states[state];
     spinner.hidden = state !== 'loading';
     unavailable.hidden = state !== 'error';
+    if (frame) frame.hidden = state === 'error';
   }
   function expandPlayer(expanded) {
     player.classList.toggle('is-fullscreen', expanded);
@@ -42,16 +44,22 @@
     const title = selected.dataset.title;
     filterSeason(Number(code.slice(1, 3)));
     document.getElementById('current-episode').textContent = title;
-    document.title = 'Sıfır Bir · ' + title + ' · Bluflix';
+    document.title = [pageTitle, title, brandTitle].filter(Boolean).join(' · ');
     for (const link of links) {
       if (link === selected) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     }
     const next = document.createElement('iframe');
-    next.title = 'Sıfır Bir · ' + title + ' oynatıcısı';
+    next.title = pageTitle + ' · ' + title + ' oynatıcısı';
     next.allow = 'autoplay; fullscreen; picture-in-picture';
     next.allowFullscreen = true;
     next.addEventListener('error', () => { if (frame === next) { stopTimer(); displayState('error'); } });
+    next.addEventListener('load', () => {
+      if (frame === next && next.contentDocument?.body?.hasAttribute('data-player-unavailable')) {
+        stopTimer();
+        displayState('error');
+      }
+    });
     next.src = '/yayin/?' + new URLSearchParams({ bolum: code });
     frame = next;
     stage.insertBefore(next, document.getElementById('stage-action'));

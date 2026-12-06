@@ -1,0 +1,36 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "worker-4079",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-06",
+  "workers_dev": true,
+  "send_metrics": false,
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "services": [
+    {
+      "binding": "SPORTS",
+      "service": "player-4079",
+      "entrypoint": "IosMedia"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "PLAYBACK_LIMIT",
+      "namespace_id": "679022631",
+      "simple": {
+        "limit": 6,
+        "period": 60
+      }
+    }
+  ],
+  "vars": {
+    "PAGE_TITLE": "4079",
+    "BRAND_TITLE": "",
+    "PLAYLIST_PATH": "/4079.m3u8",
+    "PLAYER_ORIGIN": "https://player.example.invalid"
+  }
+}

@@ -15,8 +15,7 @@ test('series page preserves branding, season selection and selected episode with
   const response = await handleSite(req('/?bolum=s02e01'), env);
   const text = await response.text();
   assert.equal(response.status, 200);
-  assert.match(text, /Sıfır Bir/);
-  assert.match(text, /Bluflix/);
+  assert.match(text, /4079/);
   assert.match(text, /<option value="2" selected>2\. Sezon<\/option>/);
   assert.match(text, /data-episode="s02e01"/);
   assert.match(text, /data-episode-link="s02e01"[^>]*aria-current="page"/);
@@ -41,7 +40,7 @@ test('unknown selectors and methods stay unavailable; unhandled routes fall thro
   }
   assert.equal((await handleSite(req('/', 'POST'), env)).status, 404);
   assert.equal(await handleSite(req('/unknown'), env), null);
-  assert.equal(await handleSite(req('/sifir-bir.m3u8?bolum=s01e01'), env), null);
+  assert.equal(await handleSite(req('/4079.m3u8?bolum=s01e01'), env), null);
 });
 
 test('site assets use only local asset binding and service assets use fixed player paths', async () => {
@@ -76,7 +75,7 @@ test('player binding gets fixed template and rewrites selected canonical HLS URL
     assert.equal(calls.length, 1);
     assert.equal(calls[0].pathname, '/hls-player/');
     assert.ok(changes.some(([selector, key, value]) => selector === 'main#hlsPlayer' && key === 'data-manifest'
-      && value === 'https://edge.example/sifir-bir.m3u8?bolum=s01e02'));
+      && value === 'https://edge.example/4079.m3u8?bolum=s01e02'));
     assert.ok(changes.some(([, key, value]) => key === 'text' && value.includes('1. Sezon · 2. Bölüm')));
     assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'self'/);
   } finally { if (saved === undefined) delete globalThis.HTMLRewriter; else globalThis.HTMLRewriter = saved; }
