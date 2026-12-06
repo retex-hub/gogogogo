@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { safeStage, sourceSummaryLines } from './diagnostics.mjs';
 
 const base = path.dirname(fileURLToPath(import.meta.url));
 const local = process.argv.includes('--local-worker');
@@ -79,7 +80,7 @@ async function run() {
     cwd: base, encoding: 'utf8', timeout: 180000, maxBuffer: 262144,
     env: { ...process.env, CHECK_TOKEN: '', WORKER_URL: '' },
   });
-  // The resolver prints only status and report filenames, never signed URLs.
+  // The resolver prints only allowlisted diagnostics, never signed URLs/bodies.
   if (child.stdout) process.stdout.write(child.stdout);
   if (child.error) throw new CheckError('resolver_start_or_timeout');
   let source;
@@ -88,11 +89,9 @@ async function run() {
   report.source = {
     ok: source.manifestResolved === true,
     result: code(source.result) || 'unknown', profile: code(source.requestProfile) || 'unknown',
-    stages: (source.stages || []).slice(0, 8).map(stage => ({
-      kind: code(stage.kind) || 'unknown', status: Number.isInteger(stage.status) ? stage.status : null,
-      outcome: code(stage.outcome) || 'unknown', isHls: stage.isHls === true,
-    })),
+    stages: (source.stages || []).slice(0, 8).map(safeStage),
   };
+  if (!source.manifestResolved) report.source.failureStage = report.source.stages.at(-1)?.kind || 'unknown';
   if (child.status !== 0 || !source.manifestResolved) throw new CheckError('source_resolution_failed');
   if (sourceOnly) {
     report.ok = true;
@@ -128,17 +127,19 @@ catch (error) {
   console.log(report.ok ? 'TEST BASARILI' : 'TEST BASARISIZ: ' + report.error);
   console.log('Rapor: results/cross-env-report.json');
   if (process.env.GITHUB_STEP_SUMMARY) {
-    const lines = ['## GitHub kaynak / Worker erisim testi', '',
+    const lines = [sourceOnly ? '## GitHub m3u8 kaynak testi' : '## GitHub kaynak / Worker erisim testi', '',
       '- Sonuc: ' + (report.ok ? 'BASARILI' : 'BASARISIZ'),
       '- Test modu: ' + report.testMode,
       '- Kaynak ortami: ' + report.sourceEnvironment,
-      '- Worker hedefi: ' + report.workerTarget,
       '- Kaynak cozumu: ' + (report.source?.result || 'calistirilmadi'),
-      '- Worker HTTP: ' + (report.workerHttpStatus || 'istek atilmadi'),
-      '- Worker sonucu: ' + (sourceOnly ? 'istenmedi' : report.worker?.ok === true ? 'basarili' : report.worker?.error || 'dogrulanmadi'),
       '- Hata: ' + (report.error || 'yok'),
-      '- Video oynatma testi: yapilmadi', '',
-      'Tam medya adresi ve cerez/token degerleri bu ozete veya artefakta yazilmaz.', ''];
+      '- Kapsam: m3u8 adresini coz ve HLS listesini dogrula'];
+    if (!sourceOnly) lines.push(
+      '- Worker hedefi: ' + report.workerTarget,
+      '- Worker HTTP: ' + (report.workerHttpStatus || 'istek atilmadi'),
+      '- Worker sonucu: ' + (report.worker?.ok === true ? 'basarili' : report.worker?.error || 'dogrulanmadi'));
+    lines.push('', 'Tam medya adresi ve cerez/token degerleri bu ozete veya artefakta yazilmaz.', '');
+    lines.push(...sourceSummaryLines(report.source));
     await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, lines.join('\n'));
   }
 }

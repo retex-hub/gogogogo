@@ -1,0 +1,151 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+
+const source = path.dirname(fileURLToPath(import.meta.url));
+
+async function runFixture(t, responses) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'source-diagnostics-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  for (const name of ['probe.mjs', 'check-worker.mjs', 'diagnostics.mjs']) {
+    await fs.copyFile(path.join(source, name), path.join(directory, name));
+  }
+  await fs.writeFile(path.join(directory, 'config.json'), JSON.stringify({
+    pageUrl: 'https://source.example.invalid/episode/',
+    preferredEmbedHost: 'embed.example.invalid', requestProfile: 'domates',
+    sendNavigationReferer: true, timeoutMs: 1000, maxBytes: 1048576, maxRedirects: 5,
+  }));
+  await fs.writeFile(path.join(directory, 'responses.json'), JSON.stringify(responses));
+  const preloader = path.join(directory, 'mock-fetch.mjs');
+  await fs.writeFile(preloader, `
+import fs from 'node:fs';
+import path from 'node:path';
+const root = process.env.SOURCE_DIAGNOSTIC_FIXTURE;
+const responses = JSON.parse(fs.readFileSync(path.join(root, 'responses.json'), 'utf8'));
+let index = 0;
+globalThis.fetch = async (input) => {
+  const address = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+  fs.appendFileSync(path.join(root, 'fetch-count.txt'), address.hostname + '\\n');
+  const item = responses[index++];
+  if (!item) throw new Error('unexpected_fixture_request');
+  if (item.error === 'timeout') throw new DOMException('fixture timeout', 'TimeoutError');
+  return new Response(item.body || '', { status: item.status, headers: item.headers });
+};
+`);
+  const summaryFile = path.join(directory, 'summary.md');
+  const child = spawnSync(process.execPath, [path.join(directory, 'check-worker.mjs'), '--source-only'], {
+    cwd: directory, encoding: 'utf8', timeout: 15000, maxBuffer: 1048576,
+    env: { ...process.env, NODE_OPTIONS: '--import=' + pathToFileURL(preloader).href,
+      SOURCE_DIAGNOSTIC_FIXTURE: directory, GITHUB_ACTIONS: 'true',
+      GITHUB_STEP_SUMMARY: summaryFile, WORKER_URL: '', CHECK_TOKEN: '' },
+  });
+  assert.equal(child.error, undefined, 'fixture process must finish normally');
+  const reportText = await fs.readFile(path.join(directory, 'results/cross-env-report.json'), 'utf8');
+  const summary = await fs.readFile(summaryFile, 'utf8');
+  const requests = (await fs.readFile(path.join(directory, 'fetch-count.txt'), 'utf8')).trim().split('\n');
+  return { status: child.status, report: JSON.parse(reportText), reportText, summary, requests,
+    output: child.stdout + child.stderr };
+}
+
+function blockedPage(result) {
+  assert.equal(result.status, 1);
+  assert.equal(result.report.source.result, 'access_blocked');
+  assert.equal(result.report.source.failureStage, 'page');
+  assert.equal(result.report.source.stages.length, 1, 'embed/API/manifest must not be requested');
+  const stage = result.report.source.stages[0];
+  assert.equal(stage.kind, 'page');
+  assert.equal(stage.status, 403);
+  assert.equal(stage.outcome, 'access_blocked');
+  return stage;
+}
+
+test('403 challenge evidence identifies the failed page in public diagnostics', async t => {
+  const result = await runFixture(t, [{ status: 403,
+    headers: { 'content-type': 'text/html; charset=utf-8', 'cf-mitigated': 'challenge', server: 'cloudflare' },
+    body: '<!doctype html><title>Just a moment...</title><p>Checking your browser</p>' }]);
+  const stage = blockedPage(result);
+  assert.equal(result.requests.length, 1);
+  assert.ok(Number.isFinite(stage.durationMs) && stage.durationMs >= 0);
+  assert.ok(stage.signals.some(signal => /challenge|just_a_moment/i.test(signal)), 'fixed challenge evidence is retained');
+  assert.match(result.summary, /page/i);
+  assert.match(result.summary, /403/);
+  assert.match(result.output, /403/);
+});
+
+test('ordinary 403 does not fabricate an IP block or challenge reason', async t => {
+  const result = await runFixture(t, [{ status: 403,
+    headers: { 'content-type': 'text/html' }, body: '<html><h1>Forbidden</h1></html>' }]);
+  const stage = blockedPage(result);
+  assert.equal(result.requests.length, 1);
+  assert.ok(!stage.signals.some(signal => /challenge|just_a_moment|ip.*(?:block|ban)|(?:block|ban).*ip/i.test(signal)));
+  assert.doesNotMatch(result.reportText, /"(?:reason|accessReason)"\s*:\s*"ip/i);
+});
+
+test('redirect paths, header values, and bodies cannot publish secret sentinels', async t => {
+  const sentinels = ['PATHSECRET7', 'QUERYSECRET8', 'BODYSECRET9', 'HEADERSECRET6', 'COOKIESECRET5'];
+  const result = await runFixture(t, [
+    { status: 302, headers: {
+      location: 'https://redirect.example.invalid/PATHSECRET7?token=QUERYSECRET8',
+      'set-cookie': 'session=COOKIESECRET5', server: 'HEADERSECRET6',
+    } },
+    { status: 403, headers: {
+      'content-type': 'text/html; secret=HEADERSECRET6',
+      server: 'HEADERSECRET6', 'set-cookie': 'session=COOKIESECRET5', 'x-debug': 'HEADERSECRET6',
+    }, body: '<title>BODYSECRET9</title><p>https://private.invalid/?token=QUERYSECRET8</p>' },
+  ]);
+  const stage = blockedPage(result);
+  assert.equal(result.requests.length, 2);
+  assert.ok(stage.hops.length >= 2, 'redirect and terminal response are diagnosed');
+  for (const surface of [result.output, result.summary, result.reportText]) {
+    for (const sentinel of sentinels) assert.ok(!surface.includes(sentinel), `public output leaked ${sentinel}`);
+  }
+});
+
+test('oversized diagnostic body remains bounded and retains HTTP status', async t => {
+  const result = await runFixture(t, [{ status: 403, headers: { 'content-type': 'text/html' },
+    body: '<title>Access denied</title>' + 'x'.repeat(100000) }]);
+  const stage = blockedPage(result);
+  assert.ok(stage.sampledBodyBytes > 0 && stage.sampledBodyBytes <= 8192);
+  assert.equal(stage.sampleTruncated, true);
+  assert.equal(result.requests.length, 1);
+});
+
+test('network timeout is represented by a safe stage error', async t => {
+  const result = await runFixture(t, [{ error: 'timeout' }]);
+  assert.equal(result.status, 1);
+  assert.equal(result.report.source.failureStage, 'page');
+  assert.equal(result.report.source.stages[0].outcome, 'network_error');
+  assert.equal(result.requests.length, 1);
+  assert.doesNotMatch(result.output + result.summary + result.reportText, /fixture timeout/);
+});
+
+test('successful four-stage HLS resolution keeps temporary addresses private', async t => {
+  const sentinels = ['EMBEDPATHSECRET11', 'EMBEDQUERYSECRET12', 'APIQUERYSECRET13',
+    'MEDIAPATHSECRET14', 'MEDIAQUERYSECRET15', 'VARIANTQUERYSECRET16', 'COOKIESECRET17'];
+  const result = await runFixture(t, [
+    { status: 200, headers: { 'content-type': 'text/html' },
+      body: '<iframe src="https://embed.example.invalid/EMBEDPATHSECRET11?key=EMBEDQUERYSECRET12"></iframe>' },
+    { status: 200, headers: { 'content-type': 'text/html' },
+      body: "<script>$.cookie('file_id', 'COOKIESECRET17', { expires: 10 }); fetch('/dl?op=get_stream&hash=APIQUERYSECRET13')</script>" },
+    { status: 200, headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: 'https://cdn.example.invalid/MEDIAPATHSECRET14/master.m3u8?token=MEDIAQUERYSECRET15' }) },
+    { status: 200, headers: { 'content-type': 'application/vnd.apple.mpegurl' },
+      body: '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=500000\nvariant.m3u8?token=VARIANTQUERYSECRET16\n' },
+  ]);
+  assert.equal(result.status, 0);
+  assert.equal(result.report.ok, true);
+  assert.equal(result.report.source.result, 'manifest_accessible');
+  assert.equal(result.report.workerSkipped, true);
+  assert.equal(result.requests.length, 4, 'only page/embed/API/manifest are requested');
+  assert.deepEqual(result.report.source.stages.map(stage => stage.kind), ['page', 'embed', 'stream_api', 'manifest']);
+  assert.ok(result.report.source.stages.every(stage => stage.status === 200 && stage.outcome === 'accessible'));
+  assert.equal(result.report.source.stages.at(-1).isHls, true);
+  assert.equal(result.report.source.stages.at(-1).variantCount, 1);
+  for (const surface of [result.output, result.summary, result.reportText]) {
+    for (const sentinel of sentinels) assert.ok(!surface.includes(sentinel), `public output leaked ${sentinel}`);
+  }
+});

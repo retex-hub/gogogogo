@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isIP } from 'node:net';
+import { responseMetadata, bodySignals, readErrorSample, stageLogLines } from './diagnostics.mjs';
 
 const base = path.dirname(fileURLToPath(import.meta.url));
 const config = JSON.parse(await fs.readFile(path.join(base, 'config.json'), 'utf8'));
@@ -59,9 +60,10 @@ async function textLimited(response) {
 }
 
 async function inspect(kind, value, navigationSource = null, pageCookies = []) {
+  const started = performance.now();
   let url = checkedUrl(value);
   const requestOrigin = url.origin;
-  const stage = { kind, requestedUrl: publicUrl(url), redirects: [] };
+  const stage = { kind, host: url.hostname, requestedUrl: publicUrl(url), redirects: [], hops: [], signals: [] };
   const headers = {};
   if (domatesProfile) headers['User-Agent'] = DOMATES_UA;
   if (navigationSource) {
@@ -91,7 +93,16 @@ async function inspect(kind, value, navigationSource = null, pageCookies = []) {
         }
       }
       stage.requestHeaderNames = Object.keys(headers);
+      const hopStarted = performance.now();
+      const hop = { host: url.hostname };
+      stage.hops.push(hop);
       const response = await fetch(url, { redirect: 'manual', signal, headers });
+      hop.headersMs = Math.round(performance.now() - hopStarted);
+      hop.status = response.status;
+      hop.diagnostics = responseMetadata(response.headers);
+      stage.headersMs = hop.headersMs;
+      stage.diagnostics = hop.diagnostics;
+      stage.signals = bodySignals('', stage.diagnostics);
       stage.status = response.status;
       stage.finalUrl = publicUrl(url);
       stage.contentType = response.headers.get('content-type') || '';
@@ -101,13 +112,25 @@ async function inspect(kind, value, navigationSource = null, pageCookies = []) {
         await response.body?.cancel();
         if (!location) throw new Error('redirect_without_location');
         url = checkedUrl(location, url);
+        hop.redirectHost = url.hostname;
         stage.redirects.push({ status: response.status, to: publicUrl(url) });
         if (count === config.maxRedirects) throw new Error('redirect_limit');
         continue;
       }
       if (!response.ok) {
-        await response.body?.cancel();
         stage.outcome = [401, 403, 429].includes(response.status) ? 'access_blocked' : 'http_error';
+        // Read only a bounded text sample to identify known block-page markers.
+        // Neither the sample nor arbitrary response text reaches logs/artifacts.
+        if (/text\/|html|javascript|json/i.test(stage.contentType)) {
+          try {
+            const sample = await readErrorSample(response);
+            stage.sampledBodyBytes = sample.sampledBodyBytes;
+            stage.sampleTruncated = sample.sampleTruncated;
+            stage.signals = bodySignals(sample.text, stage.diagnostics);
+          } catch (error) {
+            stage.error = ['TimeoutError', 'AbortError'].includes(error.name) ? 'timeout' : 'request_failed';
+          }
+        } else await response.body?.cancel();
         return { stage, url, text: '' };
       }
       if (kind !== 'manifest' && !/text\/|html|javascript|json|mpegurl/i.test(stage.contentType)) {
@@ -116,6 +139,7 @@ async function inspect(kind, value, navigationSource = null, pageCookies = []) {
         return { stage, url, text: '' };
       }
       const text = await textLimited(response);
+      stage.signals = bodySignals(text, stage.diagnostics);
       const challenge = response.headers.get('cf-mitigated') === 'challenge'
         || /<title>\s*(?:just a moment|attention required|access denied)/i.test(text);
       const refererGate = kind === 'embed' && /(?:referer|referrer)\s+(?:gerekir|required)|invalid\s+(?:referer|referrer)/i.test(text);
@@ -132,6 +156,8 @@ async function inspect(kind, value, navigationSource = null, pageCookies = []) {
     // Keep certificate/DNS failure codes, but never raw exception text or URLs.
     if (typeof error.cause?.code === 'string' && /^[A-Z0-9_]{1,80}$/.test(error.cause.code)) stage.networkCode = error.cause.code;
     return { stage, url, text: '' };
+  } finally {
+    stage.durationMs = Math.round(performance.now() - started);
   }
 }
 
@@ -249,7 +275,7 @@ report.deploymentPerformed = false;
 report.limit = 'This resolver verifies manifest access in its reported environment only; Worker results are in cross-env-report.json. Video playback is not verified.';
 await fs.mkdir(path.join(base, 'results'), { recursive: true });
 await fs.writeFile(path.join(base, 'results/latest.json'), JSON.stringify(report, null, 2) + '\n');
-for (const stage of report.stages) console.log(`${stage.kind}: HTTP ${stage.status ?? '-'} | ${stage.outcome}${stage.networkCode ? ' | ' + stage.networkCode : ''}`);
+for (const stage of report.stages) for (const line of stageLogLines(stage)) console.log(line);
 console.log('Sonuc: ' + result);
 console.log('Rapor: ' + path.join(base, 'results/latest.json'));
 process.exitCode = report.manifestResolved ? 0 : 2;

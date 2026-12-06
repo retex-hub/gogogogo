@@ -4,6 +4,7 @@
   "type": "module",
   "engines": { "node": ">=24" },
   "scripts": {
+    "test": "node --test diagnostics.test.mjs",
     "probe": "node probe.mjs",
     "source-test": "node check-worker.mjs --source-only",
     "check": "node check-worker.mjs"
